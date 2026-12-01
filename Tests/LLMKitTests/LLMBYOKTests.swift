@@ -273,7 +273,7 @@ struct LLMBYOKTests {
             }
             Issue.record("A missing completion marker must not be accepted as success")
         } catch LLMError.network(let underlying) {
-            #expect(underlying as? LLMBYOKStreamFailure == .interruptedStream)
+            #expect(underlying as? LLMStreamError == .interruptedStream)
         }
         #expect(received.count == (fixture == .empty ? 0 : 1))
         if fixture == .partialTool {
@@ -293,7 +293,7 @@ struct LLMBYOKTests {
             for try await _ in stream { received += 1 }
             Issue.record("A damaged frame must not be skipped to reach DONE")
         } catch LLMError.decoding(let underlying) {
-            #expect(underlying as? LLMBYOKStreamFailure == .invalidFrame)
+            #expect(underlying as? LLMStreamError == .invalidFrame)
         }
         #expect(received == 1)
     }
@@ -328,9 +328,26 @@ struct LLMBYOKTests {
         do {
             for try await _ in stream {}
             #expect(fixture == .complete)
-        } catch {
-            #expect(fixture != .complete)
+        } catch LLMError.network(let underlying) {
+            #expect(fixture == .partialText)
+            #expect(underlying as? LLMStreamError == .interruptedStream)
+            #expect(LLMError.network(underlying: underlying).localizedDescription == underlying.localizedDescription)
+        } catch LLMError.decoding(let underlying) {
+            #expect(fixture == .invalidJSON)
+            #expect(underlying as? LLMStreamError == .invalidFrame)
         }
+    }
+
+    @Test("Shared stream failures have billing-neutral presentation without transport prefixes", arguments: [
+        LLMStreamError.interruptedStream, .invalidFrame
+    ])
+    func sharedStreamErrorPresentation(failure: LLMStreamError) {
+        let error: LLMError = failure == .interruptedStream
+            ? .network(underlying: failure) : .decoding(underlying: failure)
+        #expect(error.localizedDescription == failure.localizedDescription)
+        #expect(!error.localizedDescription.contains("BYOK"))
+        #expect(!error.localizedDescription.contains("Network error:"))
+        #expect(!error.localizedDescription.contains("Decoding failed:"))
     }
 
     @Test("Direct mode rejects server schemes before reading any provider key")
@@ -358,7 +375,7 @@ struct LLMBYOKTests {
     @Test("SSE comments, multiline data and standard line endings are supported", arguments: ["\n", "\r\n", "\r"])
     func validFraming(lineEnding: String) throws {
         let lines = [": heartbeat", "", "data:{\"id\":\"m\",", "data: \"content\":\"你好\"}", "", "data: [DONE]", "", ""]
-        var decoder = LLMBYOKStreamDecoder<ChatMessageContent>()
+        var decoder = LLMServerStreamDecoder<ChatMessageContent>()
         var received: [ChatMessageContent] = []
         for byte in lines.joined(separator: lineEnding).utf8 {
             if decoder.isComplete { break }

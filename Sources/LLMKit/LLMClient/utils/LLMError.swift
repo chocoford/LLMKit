@@ -46,8 +46,12 @@ public enum LLMError: LocalizedError, Sendable {
         case .server(let code, let message):
             return message.map { "Server error (\(code)): \($0)" } ?? "Server error (\(code))"
         case .decoding(let underlying):
+            if let streamError = underlying as? LLMStreamError { return streamError.localizedDescription }
             return "Decoding failed: \(underlying.localizedDescription)"
         case .network(let underlying):
+            // Timeline and catch handlers must receive the same presentation for a
+            // shared stream failure, without transport prefixes or BYOK assumptions.
+            if let streamError = underlying as? LLMStreamError { return streamError.localizedDescription }
             return "Network error: \(underlying.localizedDescription)"
         }
     }

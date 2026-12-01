@@ -148,7 +148,7 @@ public actor LLMNetworking {
                     try Self.validateSearchAcknowledgement(response, expected: expectedSearch)
 
                     if usesBYOK || request.url?.path == "/schemes/stream" {
-                        var decoder = LLMBYOKStreamDecoder<StreamChatResponse>()
+                        var decoder = LLMServerStreamDecoder<StreamChatResponse>()
                         for try await byte in bytes {
                             if let decoded = try decoder.append(byte) {
                                 continuation.yield(decoded)

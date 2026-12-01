@@ -1,8 +1,8 @@
 import Foundation
 
-/// Strict decoder for LLMServer's BYOK SSE contract. A transport EOF is not completion.
+/// Strict decoder for LLMServer's Scheme and BYOK SSE contract. A transport EOF is not completion.
 /// Keep framing separate from URLSession so truncated frames can be tested byte by byte.
-struct LLMBYOKStreamDecoder<Element: Decodable> {
+struct LLMServerStreamDecoder<Element: Decodable> {
     private var lineBytes: [UInt8] = []
     private var dataLines: [String] = []
     private var eventName: String?
@@ -25,7 +25,7 @@ struct LLMBYOKStreamDecoder<Element: Decodable> {
 
     func validateEnd() throws {
         guard isComplete else {
-            throw LLMError.network(underlying: LLMBYOKStreamFailure.interruptedStream)
+            throw LLMError.network(underlying: LLMStreamError.interruptedStream)
         }
     }
 
@@ -77,20 +77,23 @@ struct LLMBYOKStreamDecoder<Element: Decodable> {
     }
 
     private func invalidFrame() -> LLMError {
-        .decoding(underlying: LLMBYOKStreamFailure.invalidFrame)
+        .decoding(underlying: LLMStreamError.invalidFrame)
     }
 }
 
-enum LLMBYOKStreamFailure: LocalizedError, Equatable, Sendable {
+/// A failure of the shared server stream contract, independent of billing or provider.
+/// Available as the underlying error of `LLMError.network` / `.decoding` so hosts can
+/// localize by semantic type rather than matching transport/debug strings.
+public enum LLMStreamError: LocalizedError, Equatable, Sendable {
     case invalidFrame
     case interruptedStream
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .invalidFrame:
-            return "LLMServer returned an invalid BYOK stream frame."
+            return "The AI response could not be read. Please try again."
         case .interruptedStream:
-            return "The BYOK stream ended before its completion marker. Please retry."
+            return "The AI response was interrupted. Please try again."
         }
     }
 }

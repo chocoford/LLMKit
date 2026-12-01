@@ -10,6 +10,41 @@ struct LLMSchemeStateTests {
     private let model = SupportedModel.other("user/model")
     private let selection = LLMSchemeSelection(schemeID: "drawing", profileID: "quality")
 
+    @Test("An interrupted platform Scheme uses the same neutral error in the timeline and catch handler", arguments: ConversationRefreshTestStateKind.allCases)
+    func platformStreamErrorPresentation(kind: ConversationRefreshTestStateKind) async throws {
+        try await fixture { client, store in
+            store.mainReplies = [.interrupted]
+            let persistence = ConversationRefreshTestStore([])
+            let state = makeConversationRefreshTestState(kind, client: client, persistence: persistence)
+            var caught: LLMError?
+            try await client.withScheme(selection, billing: .platform) {
+                try await state._createConversation(id: "interrupted-platform", model: model, messages: [])
+                do {
+                    try await state._sendMessage(to: "interrupted-platform", model: model,
+                        message: .content(.init(role: .user, content: "Hello")))
+                    Issue.record("Missing DONE must not be accepted as a successful answer")
+                } catch let error as LLMError { caught = error }
+            }
+
+            let failure = try #require(caught)
+            guard case .network(let underlying) = failure else {
+                Issue.record("The interrupted stream must retain its network error classification")
+                return
+            }
+            #expect(underlying as? LLMStreamError == .interruptedStream)
+            #expect(failure.localizedDescription == "The AI response was interrupted. Please try again.")
+            let messages = try #require(state.conversations.value?.first?.messages)
+            let errorMessages = messages.compactMap { message -> String? in
+                guard case .error(_, let text) = message else { return nil }
+                return text
+            }
+            #expect(errorMessages == [failure.localizedDescription])
+            #expect(messages.contains { $0.role == .assistant && $0.content == "Partial answer" })
+            #expect(store.requests.contains { $0.url?.path == "/schemes/stream" })
+            #expect(store.requests.allSatisfy { $0.value(forHTTPHeaderField: "X-LLM-BYOK-Key") == nil })
+        }
+    }
+
     @Test("A paused background refresh cannot block new Scheme chat or erase its reply", arguments: ConversationRefreshTestStateKind.allCases)
     func createDuringRefresh(kind: ConversationRefreshTestStateKind) async throws {
         try await fixture { client, store in
@@ -614,7 +649,7 @@ private struct SchemeDrawingTool: Tool {
 }
 
 private final class SchemeFixtureStore: @unchecked Sendable {
-    enum Reply { case tool, overflow, answer }
+    enum Reply { case tool, overflow, answer, interrupted }
     private let lock = NSLock()
     private var recorded: [URLRequest] = []
     private var replies: [Reply] = []
@@ -644,12 +679,16 @@ private final class SchemeFixtureStore: @unchecked Sendable {
                     requirementIDs: denied ? ["access"] : [], missingRequirementIDs: denied ? ["access"] : [])))
             }
             var message = ChatMessageContent(role: .assistant, content: "Answer")
+            var completesStream = true
             if path.contains("/schemes/") {
                 let reply = replies.isEmpty ? .answer : replies.removeFirst()
                 switch reply {
                 case .tool: message = .init(role: .assistant, toolCalls: [.init(id: "call-draw", name: "draw", arguments: "{}")])
                 case .overflow: return (400, "application/json", Data(#"{"error":{"code":400,"message":"context length exceeded"}}"#.utf8))
                 case .answer: break
+                case .interrupted:
+                    message = .init(role: .assistant, content: "Partial answer")
+                    completesStream = false
                 }
             }
             message.inferenceUsage = [.init(responseID: message.id, modelID: "fixture/model",
@@ -658,7 +697,8 @@ private final class SchemeFixtureStore: @unchecked Sendable {
             if path.hasSuffix("/stream") {
                 var data = Data("data: ".utf8)
                 data.append(try JSONEncoder().encode(message))
-                data.append(Data("\n\ndata: [DONE]\n\n".utf8))
+                data.append(Data("\n\n".utf8))
+                if completesStream { data.append(Data("data: [DONE]\n\n".utf8)) }
                 return (200, "text/event-stream", data)
             }
             return (200, "application/json", try JSONEncoder().encode(APIResponse(data: message, usage: nil, credits: nil)))
