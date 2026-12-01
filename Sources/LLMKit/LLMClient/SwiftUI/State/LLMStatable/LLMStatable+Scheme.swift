@@ -7,6 +7,15 @@ extension LLMStatable {
         _ conversationID: String? = nil,
         operation: @MainActor () async throws -> Result
     ) async throws -> Result {
+        try await withConversationCache {
+            try await _withConversationScheme(conversationID, operation: operation)
+        }
+    }
+
+    private func _withConversationScheme<Result>(
+        _ conversationID: String?,
+        operation: @MainActor () async throws -> Result
+    ) async throws -> Result {
         try Task.checkCancellation()
         let client = llmClient
         let conversation: Conversation?
@@ -52,6 +61,12 @@ extension LLMStatable {
     }
 
     func _updateSchemeConnection(_ binding: LLMSchemeConversationBinding, in conversationID: String) async throws {
+        try await withConversationCache {
+            try await _updateSchemeConnectionBody(binding, in: conversationID)
+        }
+    }
+
+    private func _updateSchemeConnectionBody(_ binding: LLMSchemeConversationBinding, in conversationID: String) async throws {
         try Task.checkCancellation()
         try binding.validate()
         guard case .loaded = conversations else { throw ConversationNotReadyError() }

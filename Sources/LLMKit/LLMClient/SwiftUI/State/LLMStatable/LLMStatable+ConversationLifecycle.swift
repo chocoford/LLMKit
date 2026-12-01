@@ -29,6 +29,12 @@ extension LLMStatable {
         fromMessageID: String,
         inclusive: Bool
     ) async throws {
+        try await withConversationCache {
+            try await _truncateConversationBody(in: conversationID, fromMessageID: fromMessageID, inclusive: inclusive)
+        }
+    }
+
+    private func _truncateConversationBody(in conversationID: String, fromMessageID: String, inclusive: Bool) async throws {
         guard case .loaded = conversations else { throw ConversationNotReadyError() }
         guard let convIndex = conversations.value?.firstIndex(where: { $0.id == conversationID }) else {
             throw ConversationNotFoundError()
@@ -65,6 +71,12 @@ extension LLMStatable {
         _ conversationID: String,
         summaryModel: SupportedModel
     ) async throws {
+        try await withConversationCache {
+            try await _compactConversationBody(conversationID, summaryModel: summaryModel)
+        }
+    }
+
+    private func _compactConversationBody(_ conversationID: String, summaryModel: SupportedModel) async throws {
         guard case .loaded = conversations else { throw ConversationNotReadyError() }
         guard conversations.value?.firstIndex(where: { $0.id == conversationID }) != nil else {
             throw ConversationNotFoundError()
@@ -216,6 +228,12 @@ extension LLMStatable {
     /// 清空会话内容, 但**保留 system message** (它是 conversation 配置的一部分,
     /// 没了下次发送会拿不到 prompt)。想完全重置请用 deleteConversation + createConversation。
     func _clearConversation(_ conversationID: String) async throws {
+        try await withConversationCache {
+            try await _clearConversationBody(conversationID)
+        }
+    }
+
+    private func _clearConversationBody(_ conversationID: String) async throws {
         guard case .loaded = conversations else { throw ConversationNotReadyError() }
         guard let convIndex = conversations.value?.firstIndex(where: { $0.id == conversationID }) else {
             throw ConversationNotFoundError()

@@ -29,6 +29,7 @@ extension LLMStatable {
     }
     
     func _configurePersistenceProvider(_ provider: PersistenceProvider) {
+        conversationCache.invalidateSource()
         self.persistenceProvider = provider
         Task {
             await self._refreshConversations()

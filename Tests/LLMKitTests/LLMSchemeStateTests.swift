@@ -10,6 +10,71 @@ struct LLMSchemeStateTests {
     private let model = SupportedModel.other("user/model")
     private let selection = LLMSchemeSelection(schemeID: "drawing", profileID: "quality")
 
+    @Test("A paused background refresh cannot block new Scheme chat or erase its reply", arguments: ConversationRefreshTestStateKind.allCases)
+    func createDuringRefresh(kind: ConversationRefreshTestStateKind) async throws {
+        try await fixture { client, store in
+            let persistence = ConversationRefreshTestStore([])
+            let state = makeConversationRefreshTestState(kind, client: client, persistence: persistence)
+            await state.refreshConversations()
+            let blocked = await persistence.pauseNextRestore()
+            let refresh = Task { await state.refreshConversations() }
+            await blocked.entered.wait()
+            defer { Task { await blocked.release.signal() } }
+
+            try await client.withScheme(.init(schemeID: "drawing"), billing: .platform) {
+                try await state._createConversation(id: "refresh-race", model: model,
+                    messages: [.content(.init(role: .user, content: "Hello"))])
+            }
+            let conversation = try #require(state.conversations.value?.first)
+            #expect(conversation.messages.contains { $0.role == .user && $0.content == "Hello" })
+            #expect(conversation.messages.contains { $0.role == .assistant && $0.content == "Answer" })
+            #expect(store.requests.contains { $0.url?.path == "/schemes/stream" })
+
+            await blocked.release.signal()
+            await refresh.value
+            #expect(state.conversations.state == .loaded)
+            #expect(state.conversations.value?.first?.messages.map(\.id) == conversation.messages.map(\.id))
+            #expect(state.conversations.value?.first?.messages.last?.content == "Answer")
+        }
+    }
+
+    @Test("Send, regenerate and resume remain usable during a paused refresh", arguments: ConversationRefreshTestStateKind.allCases)
+    func entryPointsDuringRefresh(kind: ConversationRefreshTestStateKind) async throws {
+        try await fixture { client, store in
+            for operation in ["send", "regenerate", "resume"] {
+                let user = ChatMessage.content(.init(role: .user, content: "Before"))
+                let assistant = ChatMessage.content(.init(role: .assistant, content: "Previous reply"))
+                let conversation = Conversation(id: operation, type: .regular, title: "Saved",
+                    messages: [user, assistant], createdAt: .now, lastChatAt: .now,
+                    schemeConnection: .init(selection: selection, billing: .platform))
+                let persistence = ConversationRefreshTestStore([conversation])
+                let state = makeConversationRefreshTestState(kind, client: client, persistence: persistence)
+                await state.refreshConversations()
+                let blocked = await persistence.pauseNextRestore()
+                let refresh = Task { await state.refreshConversations() }
+                await blocked.entered.wait()
+                defer { Task { await blocked.release.signal() } }
+
+                switch operation {
+                case "regenerate":
+                    try await state._regenerateMessage(in: conversation.id, fromMessageID: assistant.id, model: model)
+                case "resume":
+                    try await state._resumeGeneration(in: conversation.id, model: model)
+                default:
+                    try await state._sendMessage(to: conversation.id, model: model,
+                        message: .content(.init(role: .user, content: "Continue")))
+                }
+                let expected = state.conversations.value
+                await blocked.release.signal()
+                await refresh.value
+                #expect(state.conversations.value == expected)
+                #expect(state.conversations.value?.first?.messages.last?.content == "Answer")
+                #expect(state.conversationCache.operationCount == 0)
+            }
+            #expect(store.requests.filter { $0.url?.path == "/schemes/stream" }.count == 3)
+        }
+    }
+
     @Test("Optimized BYOK persists tool-round totals separately from overflow-summary usage")
     func optimizedUsageHistory() async throws {
         try await fixture(credentials: { _ in .init(configuration: .openAI, apiKey: "usage-secret") }) { client, store in

@@ -74,6 +74,8 @@ public final class LLMStateObject: ObservableObject, @MainActor LLMStatable {
 
     @Published public internal(set) var conversations: Loadable<[Conversation]> = .notRequested
 
+    let conversationCache = ConversationCacheCoordinator()
+
     public internal(set) var streamingStore: StreamingStore<LLMStreamingStateObject> = .init()
 
     @Published public internal(set) var creditsInfo: CreditsInfo? = nil
@@ -335,6 +337,8 @@ public final class LLMStateObject: ObservableObject, @MainActor LLMStatable {
         )
     }
 
+    /// Coalesces concurrent reads. During conversation work, queues one refresh for idle
+    /// rather than replacing the live message collection or making it unavailable.
     public func refreshConversations() async {
         await self._refreshConversations()
     }

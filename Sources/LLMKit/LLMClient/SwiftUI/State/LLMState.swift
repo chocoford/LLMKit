@@ -78,6 +78,8 @@ public final class LLMState:  @MainActor LLMStatable {
 
     public internal(set) var isAuthenticated: Bool = false
     public internal(set) var conversations: Loadable<[Conversation]> = .notRequested
+    @ObservationIgnored
+    let conversationCache = ConversationCacheCoordinator()
     public internal(set) var streamingStore: StreamingStore<LLMStreamingState> = .init()
     public internal(set) var creditsInfo: CreditsInfo? = nil
     var inflightTasks: [String: Task<Void, Error>] = [:]
@@ -349,11 +351,19 @@ public final class LLMState:  @MainActor LLMStatable {
         )
     }
 
+    /// Coalesces concurrent reads. During conversation work, queues one refresh for idle
+    /// rather than replacing the live message collection or making it unavailable.
     public func refreshConversations() async {
         await self._refreshConversations()
     }
 
     public func deleteConversation(_ conversationID: String) async throws {
+        try await withConversationCache {
+            try await _deleteConversation(conversationID)
+        }
+    }
+
+    private func _deleteConversation(_ conversationID: String) async throws {
         guard case .loaded = conversations else {
             throw ConversationNotReadyError()
         }

@@ -11,18 +11,79 @@ import ChocofordEssentials
 
 extension LLMStatable {
     func _refreshConversations() async {
-        self.logger.info("Refreshing conversations from persistence provider: \(String(describing: persistenceProvider))")
+        let cache = conversationCache
+        guard cache.operationCount == 0 else {
+            cache.needsRefresh = true
+            return
+        }
+        if let task = cache.refreshTask {
+            await task.value
+            return
+        }
         guard let persistenceProvider else {
+            cache.needsRefresh = false
+            _ = cache.takeRefreshProtection()
             self.conversations.setAsLoaded(self.conversations.value ?? [])
             return
         }
-        conversations.setIsLoading()
-        do {
-            let conversations = try await persistenceProvider.restoreConversations()
-            self.conversations.setAsLoaded(conversations)
-        } catch {
-            self.conversations.setAsFailed(error)
+
+        let previous = conversations.value
+        // Only initial restoration blocks use. A background refresh (or its failure)
+        // must not invalidate an already usable collection.
+        if let previous {
+            if case .loaded = conversations {} else { conversations.setAsLoaded(previous) }
+        } else {
+            conversations.setIsLoading()
         }
+        let sourceID = cache.sourceID
+        let refreshID = UUID()
+        let revision = cache.operationRevision
+        let protectedIDs = cache.takeRefreshProtection()
+        cache.needsRefresh = false
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if cache.refreshID == refreshID {
+                    cache.refreshTask = nil
+                    cache.refreshID = nil
+                    cache.clearProtectionIfIdle()
+                    self.refreshConversationCacheIfIdle()
+                }
+            }
+            self.logger.info("Refreshing conversations from persistence provider")
+            do {
+                let restored = try await persistenceProvider.restoreConversations()
+                guard !Task.isCancelled, cache.sourceID == sourceID else { return }
+                guard cache.operationCount == 0, cache.operationRevision == revision,
+                      self.conversations.value == previous else {
+                    // Includes newly inserted/deleted conversations, titles, usage and
+                    // streamed messages. Never merge an old storage snapshot into them.
+                    // Do not automatically re-read here: local state may contain a
+                    // partial reply/error that intentionally has not been persisted.
+                    return
+                }
+                if protectedIDs.isEmpty {
+                    self.conversations.setAsLoaded(restored)
+                } else {
+                    // A deferred read can discover other saved conversations, but
+                    // must not roll back the records just used by a local operation.
+                    // This also preserves partial replies/usage after a failed write,
+                    // and excludes deleted IDs even if storage deletion failed.
+                    let live = self.conversations.value?.filter { protectedIDs.contains($0.id) } ?? []
+                    self.conversations.setAsLoaded(live + restored.filter { !protectedIDs.contains($0.id) })
+                }
+            } catch {
+                guard cache.sourceID == sourceID else { return }
+                if self.conversations.value != nil {
+                    self.logger.warning("Conversation refresh failed; keeping the current conversation cache.")
+                } else {
+                    self.conversations.setAsFailed(error)
+                }
+            }
+        }
+        cache.refreshID = refreshID
+        cache.refreshTask = task
+        await task.value
     }
     
     @discardableResult
@@ -102,8 +163,17 @@ extension LLMStatable {
 
     /// Metadata only: auxiliaries reuse existing message persistence without new store actions.
     func recordAuxiliaryUsage(_ records: [LLMInferenceUsage], in conversationID: String, messageID: String) async throws {
-        guard !records.isEmpty,
-              let index = conversations.value?.firstIndex(where: { $0.id == conversationID }),
+        guard !records.isEmpty else { return }
+        // Already incurred accounting must survive cancellation of the caller's run.
+        try await Task { @MainActor in
+            try await self.withConversationCache {
+                try await self._recordAuxiliaryUsage(records, in: conversationID, messageID: messageID)
+            }
+        }.value
+    }
+
+    private func _recordAuxiliaryUsage(_ records: [LLMInferenceUsage], in conversationID: String, messageID: String) async throws {
+        guard let index = conversations.value?.firstIndex(where: { $0.id == conversationID }),
               let messageIndex = conversations.value?[index].messages.firstIndex(where: { $0.id == messageID }),
               case .content(var content) = conversations.value![index].messages[messageIndex] else { return }
         for record in records { content.recordInferenceUsage(record) }

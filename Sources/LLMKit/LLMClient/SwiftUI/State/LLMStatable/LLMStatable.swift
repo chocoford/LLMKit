@@ -18,6 +18,7 @@ protocol LLMStatable: AnyObject {
     var toolRegistry: ToolRegistry { get }
     var isAuthenticated: Bool { get set }
     var conversations: Loadable<[Conversation]> { get set }
+    var conversationCache: ConversationCacheCoordinator { get }
     var streamingStore: StreamingStore<StreamingState> { get set }
 
     var creditsInfo: CreditsInfo? { get set }

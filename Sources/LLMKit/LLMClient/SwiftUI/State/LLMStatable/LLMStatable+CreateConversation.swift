@@ -153,13 +153,15 @@ extension LLMStatable {
 
                 let title = result.data?.content ?? "New conversation"
                 
-                try await persistenceProvider?.updateConversation(
-                    action: .update(id, .updateTitle(title))
-                )
-                await MainActor.run {
-                    if let index = self.conversations.value?.firstIndex(where: { $0.id == id }) {
-                        self.conversations.transform {
-                            $0[index].title = title
+                try await self.withConversationCache {
+                    try await persistenceProvider?.updateConversation(
+                        action: .update(id, .updateTitle(title))
+                    )
+                    await MainActor.run {
+                        if let index = self.conversations.value?.firstIndex(where: { $0.id == id }) {
+                            self.conversations.transform {
+                                $0[index].title = title
+                            }
                         }
                     }
                 }
