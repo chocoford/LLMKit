@@ -125,7 +125,7 @@ extension LLMStatable {
                 logger.info("Generating title for new conversation...")
                 let result = try await titleClient.auxiliaryChat(
                     preferredModel: model,
-                    platformModel: .deepSeekV3,
+                    platformModel: .deepSeekV4_1Flash1017,
                     system: """
                     You are a conversation title generator. Generate a concise, descriptive title (3-8 words) based on the user's first message.
 
